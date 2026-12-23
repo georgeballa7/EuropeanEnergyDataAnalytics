@@ -47,7 +47,7 @@ class MemoryS3:
 
     def get_object(self, *, Bucket, Key):
         stored = self.objects[Bucket, Key]
-        return {"Body": io.BytesIO(stored["Body"]), "Metadata": stored["Metadata"]}
+        return {"Body": io.BytesIO(stored["Body"]), "Metadata": stored.get("Metadata", {})}
 
     def put_object(self, *, Bucket, Key, IfNoneMatch, **params):
         assert IfNoneMatch == "*"

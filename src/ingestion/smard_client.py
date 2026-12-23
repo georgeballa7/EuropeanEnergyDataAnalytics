@@ -74,7 +74,8 @@ class SmardInterval:
     values: dict[str, Decimal]
 
 
-def _utc_bounds(start: date, end: date) -> tuple[datetime, datetime]:
+def delivery_utc_bounds(start: date, end: date) -> tuple[datetime, datetime]:
+    """Return UTC bounds for a range of Berlin delivery dates."""
     if start >= end:
         raise ValueError("start must be before the exclusive end date")
     return (
@@ -90,7 +91,7 @@ class SmardClient:
     def fetch_csv(self, dataset: str, start: date, end: date) -> bytes:
         """Return the original CSV bytes for Berlin delivery dates in [start, end)."""
         source = EXPORTS[dataset]
-        start_utc, end_utc = _utc_bounds(start, end)
+        start_utc, end_utc = delivery_utc_bounds(start, end)
         payload = {"request_form": [{
             "moduleIds": [module for module, _ in source.columns],
             "region": source.area,
@@ -116,7 +117,7 @@ def parse_smard_csv(
 ) -> list[SmardInterval]:
     """Validate schema, values and UTC interval order for a complete date range."""
     source = EXPORTS[dataset]
-    cursor, end_utc = _utc_bounds(start, end)
+    cursor, end_utc = delivery_utc_bounds(start, end)
     columns = {
         f"{label} [{source.unit}] Originalauflösungen": label
         for _, label in source.columns

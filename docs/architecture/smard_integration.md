@@ -8,7 +8,7 @@ SMARD ergänzt die monatlichen Ember-Daten um einen täglichen Abruf von Viertel
 |---|---|---|
 | Abruf | `src/ingestion/ember_client.py` und `run_ingestion.py` für monatliches JSON | Eigener Client und CSV-Prüfung in `src/ingestion/smard_client.py`. Dieses Modul enthält die fünf Exporte, ihre Spalten, Einheiten und Modul-IDs. |
 | Speicherung | `s3_writer.py` für Ember-Bronze und `silver_writer.py` für Parquet | `smard_bronze.py` legt Original-CSV je Export, Liefertag und Prüfsumme ab. `smard_silver.py` liest die ausgewählten Bronze-Versionen und erzeugt fünf typisierte Parquet-Dateien unter `silver/smard/`. |
-| Datenmodell und Qualität | Gold-Snapshots, Glue-Katalog und Athena-Prüfungen | SMARD-eigene Definitionen für Lieferintervall, Gebiet, Technologie und fünf Faktentabellen. Schlüssel, Zeitabdeckung, Einheiten und fachliche Summen prüfen. |
+| Datenmodell und Qualität | Gold-Snapshots, Glue-Katalog und Athena-Prüfungen | `build_smard_gold_model.py` erzeugt und prüft das SMARD-Sternschema. `run_smard_gold.py` schreibt versionierte Parquet-Dateien. Die Registrierung in Glue und die Abnahme in Athena folgen separat. |
 | Auswertung | `src/analytics/publish_marts.py`, `mart_config.py` und SQL | Fünf SMARD-Auswertungen für Erzeugung und Verbrauch, Preise, Marktwert, Prognosefehler und Residuallast ergänzen. |
 | Betrieb | Ember-DAG, Slack-Benachrichtigungen und Terraform für S3, Glue, Athena und Monitoring | Separater täglicher SMARD-DAG. Bestehende Benachrichtigung wiederverwenden. Benötigte Rechte und Kosten vor einem Test in AWS anhand der tatsächlichen Laufzeitrolle prüfen. |
 
@@ -23,6 +23,23 @@ Die Bronze-Ablage verwendet `bronze/smard/<export>/delivery_date=<YYYY-MM-DD>/<s
 Der Pfad `silver/smard/<export>/schema_version=1/delivery_date=<YYYY-MM-DD>/<bronze-sha256>.parquet` hält Parquet-Versionen getrennt. Bei identischer Quelle und Schemaversion wird die vorhandene Datei wiederverwendet. Eine Quellkorrektur erhält einen neuen Pfad. Nachgelagerte Jobs verwenden jeweils die fünf Adressen eines erfolgreichen Laufs, damit ältere Versionen bei der Auswertung nicht mitgezählt werden.
 
 Erzeugung und Erzeugungsprognose enthalten je Intervall sechs Zeilen. Verbrauch, Verbrauchsprognose und Preis enthalten je eine Zeile. Messwerte bleiben in MWh oder €/MWh als `decimal(20,6)` ohne Rundung erhalten. Parquet enthält den Berliner Liefertag, UTC-Zeitstempel in Millisekunden, den ursprünglichen Zeittext, den UTC-Versatz und die Quellprüfsumme. Sammelprognosen sind markiert. Der fehlende Veröffentlichungszeitpunkt bleibt leer.
+
+### Gold-Sternschema
+
+| Tabelle | Primärschlüssel |
+|---|---|
+| `smard_dim_market_interval` | `interval_key` aus dem UTC-Beginn der Viertelstunde |
+| `smard_dim_market_area` | `area_key` für Deutschland oder die Gebotszone DE-LU |
+| `smard_dim_market_technology` | `technology_key` für sechs Technologien und drei Sammelreihen |
+| `smard_fact_generation_actual` | Intervall, Gebiet, Technologie |
+| `smard_fact_generation_forecast` | Intervall, Gebiet, Prognosereihe über den Technologieschlüssel |
+| `smard_fact_consumption_actual` | Intervall, Gebiet |
+| `smard_fact_consumption_forecast` | Intervall, Gebiet |
+| `smard_fact_day_ahead_price` | Intervall, Preiszone |
+
+Für den Preisbezug verweist der Eintrag für Deutschland in der Gebietsdimension mit `price_area_key` ab dem 1. Oktober 2018 auf die Gebotszone DE-LU. Verbrauch bleibt einmal pro Intervall und Gebiet erhalten. Die Technologiedimension kennzeichnet Einzel- und Sammelreihen. Fakten behalten die unveränderten Dezimalwerte und die Herkunft aus Silver. Das Modell prüft vor der Ablage je Export das Schema, die erwarteten UTC-Viertelstunden, das Gebiet, die zulässigen Technologien und eindeutige Schlüssel.
+
+`transform_smard_gold` erhält pro Liefertag die fünf ausgewählten Silver-Adressen. Es validiert alle Tage vor dem ersten Schreiben und gibt nach Abschluss die acht Gold-Adressen zurück. Alle acht Tabellen liegen unter `gold_snapshots/<tabelle>/<snapshot-id>/<tabelle>.parquet`. Dieselben ausgewählten Silver-Versionen und dieselbe Gold-Schemaversion ergeben dieselbe Snapshot-ID. Quellkorrekturen erzeugen einen separaten Snapshot. Die Rückgabe der Adressen ersetzt keine Veröffentlichung im Katalog.
 
 ### Weitere Umsetzung
 

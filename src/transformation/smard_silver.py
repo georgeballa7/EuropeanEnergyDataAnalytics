@@ -12,7 +12,7 @@ from src.ingestion.smard_client import EXPORTS, SmardDataError, parse_smard_csv
 from src.utils.s3_conditional_write import put_s3_object_once
 
 
-_SCHEMA_VERSION = 1
+SMARD_SILVER_SCHEMA_VERSION = 1
 _MEASUREMENT = pa.decimal128(20, 6)
 _UTC = pa.timestamp("ms", tz="UTC")
 _COMMON_FIELDS = [
@@ -56,20 +56,10 @@ _FORECAST_AGGREGATES = {
 _FORECAST_CODES = _TECHNOLOGIES | _FORECAST_AGGREGATES
 
 
-def build_smard_silver_table(
-    dataset: str, delivery_date: date, content: bytes, retrieved_at: datetime,
-) -> pa.Table:
-    """Validate a daily CSV and normalize its rows without rounding measurements."""
-    intervals = parse_smard_csv(dataset, content, delivery_date, delivery_date + timedelta(days=1))
-    if retrieved_at.utcoffset() is None:
-        raise SmardDataError("Bronze retrieval time must include a time zone")
-    retrieval_utc = retrieved_at.astimezone(timezone.utc)
-    retrieval_utc = retrieval_utc.replace(microsecond=retrieval_utc.microsecond // 1000 * 1000)
-    digest = hashlib.sha256(content).hexdigest()
-
+def smard_silver_schema(dataset: str) -> pa.Schema:
+    """The typed contract shared by the Silver writer and Gold reader."""
     fields = list(_COMMON_FIELDS)
-    forecast = dataset.endswith("_forecast")
-    if forecast:
+    if dataset.endswith("_forecast"):
         fields.extend([
             ("forecast_type", pa.string()),
             # SMARD exposes the delivery interval, not the forecast issue time.
@@ -85,10 +75,23 @@ def build_smard_silver_table(
         ])
     else:
         fields.extend((column, _MEASUREMENT) for column in _WIDE_COLUMNS[dataset].values())
-    schema = pa.schema([
+    return pa.schema([
         field if isinstance(field, pa.Field) else pa.field(*field, nullable=False)
         for field in fields
     ])
+
+
+def build_smard_silver_table(
+    dataset: str, delivery_date: date, content: bytes, retrieved_at: datetime,
+) -> pa.Table:
+    """Validate a daily CSV and normalize its rows without rounding measurements."""
+    intervals = parse_smard_csv(dataset, content, delivery_date, delivery_date + timedelta(days=1))
+    if retrieved_at.utcoffset() is None:
+        raise SmardDataError("Bronze retrieval time must include a time zone")
+    retrieval_utc = retrieved_at.astimezone(timezone.utc)
+    retrieval_utc = retrieval_utc.replace(microsecond=retrieval_utc.microsecond // 1000 * 1000)
+    digest = hashlib.sha256(content).hexdigest()
+    schema = smard_silver_schema(dataset)
 
     rows = []
     for interval in intervals:
@@ -104,7 +107,7 @@ def build_smard_silver_table(
             "source_sha256": digest,
             "retrieved_at_utc": retrieval_utc,
         }
-        if forecast:
+        if dataset.endswith("_forecast"):
             common.update(forecast_type="day_ahead", forecast_issued_at_utc=None)
         if dataset == "generation_actual":
             rows.extend(
@@ -155,7 +158,7 @@ def transform_smard_day(
         table = build_smard_silver_table(dataset, delivery_date, content, retrieved_at)
         buffer = pa.BufferOutputStream()
         pq.write_table(table, buffer)
-        key = f"silver/smard/{dataset}/schema_version={_SCHEMA_VERSION}/delivery_date={delivery_date}/{digest}.parquet"
+        key = f"silver/smard/{dataset}/schema_version={SMARD_SILVER_SCHEMA_VERSION}/delivery_date={delivery_date}/{digest}.parquet"
         prepared[dataset] = (key, buffer.getvalue().to_pybytes())
 
     for key, content in prepared.values():
