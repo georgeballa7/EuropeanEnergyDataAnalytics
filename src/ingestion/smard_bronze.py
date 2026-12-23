@@ -5,9 +5,8 @@ import hashlib
 import logging
 from datetime import date, datetime, timedelta, timezone
 
-from botocore.exceptions import ClientError
-
 from src.ingestion.smard_client import EXPORTS, SmardClient, parse_smard_csv
+from src.utils.s3_conditional_write import put_s3_object_once
 
 logger = logging.getLogger(__name__)
 
@@ -28,32 +27,23 @@ class SmardBronzeWriter:
         digest = hashlib.sha256(content)
         key = f"bronze/smard/{dataset}/delivery_date={delivery_date.isoformat()}/{digest.hexdigest()}.csv"
         uri = f"s3://{self.bucket_name}/{key}"
-        for attempt in range(3):
-            try:
-                self.s3.put_object(
-                    Bucket=self.bucket_name,
-                    Key=key,
-                    Body=content,
-                    ContentType="text/csv; charset=utf-8",
-                    ChecksumSHA256=base64.b64encode(digest.digest()).decode("ascii"),
-                    IfNoneMatch="*",
-                    Metadata={
-                        "source": "smard",
-                        "dataset": dataset,
-                        "area": source.area,
-                        "sha256": digest.hexdigest(),
-                        "retrieved-at-utc": retrieved_at.astimezone(timezone.utc).isoformat(),
-                    },
-                )
-                logger.info("Stored SMARD version %s", uri)
-                return uri
-            except ClientError as exc:
-                code = exc.response.get("Error", {}).get("Code")
-                if code in {"PreconditionFailed", "412"}:
-                    logger.info("Reused SMARD version %s", uri)
-                    return uri
-                if code != "ConditionalRequestConflict" or attempt == 2:
-                    raise
+        created = put_s3_object_once(
+            self.s3,
+            Bucket=self.bucket_name,
+            Key=key,
+            Body=content,
+            ContentType="text/csv; charset=utf-8",
+            ChecksumSHA256=base64.b64encode(digest.digest()).decode("ascii"),
+            Metadata={
+                "source": "smard",
+                "dataset": dataset,
+                "area": source.area,
+                "sha256": digest.hexdigest(),
+                "retrieved-at-utc": retrieved_at.astimezone(timezone.utc).isoformat(),
+            },
+        )
+        logger.info("%s SMARD version %s", "Stored" if created else "Reused", uri)
+        return uri
 
 
 def ingest_smard_day(
