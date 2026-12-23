@@ -9,7 +9,7 @@ SMARD ergänzt die monatlichen Ember-Daten um einen täglichen Abruf von Viertel
 | Abruf | `src/ingestion/ember_client.py` und `run_ingestion.py` für monatliches JSON | Eigener Client und CSV-Prüfung in `src/ingestion/smard_client.py`. Dieses Modul enthält die fünf Exporte, ihre Spalten, Einheiten und Modul-IDs. |
 | Speicherung | `s3_writer.py` für Ember-Bronze und `silver_writer.py` für Parquet | `smard_bronze.py` legt Original-CSV je Export, Liefertag und Prüfsumme ab. `smard_silver.py` liest die ausgewählten Bronze-Versionen und erzeugt fünf typisierte Parquet-Dateien unter `silver/smard/`. |
 | Datenmodell und Qualität | Gold-Snapshots, Glue-Katalog und Athena-Prüfungen | `build_smard_gold_model.py` erzeugt das Sternschema, `run_smard_gold.py` schreibt versionierte Parquet-Dateien und `smard_catalog.py` veröffentlicht den geprüften Stand. |
-| Auswertung | `src/analytics/publish_marts.py`, `mart_config.py` und SQL | Fünf SMARD-Auswertungen für Erzeugung und Verbrauch, Preise, Marktwert, Prognosefehler und Residuallast ergänzen. |
+| Auswertung | Athena UNLOAD und Glue-Snapshots für die Ember-Berichte | `publish_smard_marts.py` materialisiert fünf eigene SMARD-Auswertungen aus einem geprüften Gold-Snapshot. |
 | Betrieb | Ember-DAG, Slack-Benachrichtigungen und Terraform für S3, Glue, Athena und Monitoring | Separater täglicher SMARD-DAG. Bestehende Benachrichtigung wiederverwenden. Benötigte Rechte und Kosten vor einem Test in AWS anhand der tatsächlichen Laufzeitrolle prüfen. |
 
 ## Reihenfolge und Abnahme
@@ -48,6 +48,20 @@ Für den Preisbezug verweist der Eintrag für Deutschland in der Gebietsdimensio
 Athena prüft die erwarteten Zeilenzahlen, Pflichtfelder, eindeutige Schlüssel und Dimensionsbezüge. Die UTC-Grenzen des Berliner Liefertags bestimmen die erwarteten 92, 96 oder 100 Viertelstunden. Pro Intervall werden sechs Reihen je Erzeugungstabelle und eine Zeile je Verbrauchs- und Preistabelle erwartet. Die Prüfung kontrolliert den Preisbezug DE → DE-LU und vergleicht veröffentlichte Residuallast und Netzlast inklusive Pumpstrom mit den Kontrollrechnungen. Der Grenzwert von 0,02 MWh je Intervall entspricht der größten Rundungsdifferenz im Piloten.
 
 Scheitert die Glue-Aktualisierung oder die Athena-Prüfung, versucht der Aufruf, die vorherigen Glue-Definitionen wiederherzustellen. Die S3-Snapshots bleiben verfügbar. Glue ändert die Tabellen einzeln. Der aufrufende Workflow muss parallele Veröffentlichungen verhindern. Die Abnahme mit den tatsächlichen AWS-Berechtigungen folgt beim Test in AWS.
+
+### SMARD-Analytics-Marts
+
+| Glue-Tabelle | Eine Zeile je … | Kennzahlen |
+|---|---|---|
+| `analytics_smard_generation_demand` | Viertelstunde und Land | Erneuerbare Erzeugung, Netzlast und Deckungsanteil |
+| `analytics_smard_market_prices` | Viertelstunde und Gebotszone | Day-Ahead-Preis und Kennzeichen für negative Preise |
+| `analytics_smard_market_value` | Viertelstunde, Land und Technologie | Erzeugung in MWh × DE-LU-Preis in €/MWh |
+| `analytics_smard_forecast_accuracy` | Viertelstunde, Land und vergleichbare Reihe | Ist minus Prognose, absoluter und quadrierter Fehler |
+| `analytics_smard_residual_load` | Viertelstunde und Land | Residuallast in MWh, mittlere Leistung in MW, Rampe in MW und DE-LU-Preis |
+
+Der Deckungsanteil eines Zeitraums ist die Summe der Erzeugung geteilt durch die Summe der Netzlast. Capture Price ist die Summe der Marktwerte geteilt durch die Summe der erzeugten MWh. Die Capture Rate teilt diesen Wert durch den Durchschnittspreis derselben Viertelstunden aus dem Preis-Mart. WAPE nutzt die Summe der absoluten Fehler und die Summe der absoluten Ist-Werte, damit auch negative Residuallast einbezogen werden kann. Quotienten mit Nenner null bleiben leer. Bei einem Marktmittel von null oder darunter eignet sich der Preisabstand in €/MWh. Prognosefehler sind für Wind an Land, Wind auf See, Photovoltaik, Netzlast und Residuallast verfügbar. Die abrufbare Prognoseversion enthält keinen nachweisbaren Veröffentlichungszeitpunkt.
+
+Für eine Rampe muss das vorherige Intervall in UTC genau 15 Minuten früher beginnen. Nach einer Datenlücke und am Beginn des Snapshots bleibt die Rampe leer. Der Aufruf `publish_smard_marts` prüft die Gold-Adressen in Glue, schreibt die fünf Auswertungen per Athena UNLOAD als Parquet und validiert die gespeicherten Zeilen auf Pflichtwerte, eindeutige Schlüssel und erwartete Mengen pro Tag. Erst danach wird der Analytics-Katalog umgestellt. Identische Eingaben und SQL-Abfragen verwenden ihre vorhandenen Ausgaben. Bei einem Katalogfehler wird die vorherige Definition wiederhergestellt, soweit Glue dies zulässt. Gold- und Analytics-Veröffentlichungen müssen nacheinander laufen.
 
 ### Weitere Umsetzung
 
