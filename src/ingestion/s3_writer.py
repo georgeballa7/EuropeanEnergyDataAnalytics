@@ -7,6 +7,7 @@ einen UTC-Zeitstempel, sodass einzelne Ladevorgänge nachvollziehbar bleiben.
 """
 
 import json
+from uuid import uuid4
 from datetime import datetime, timezone
 
 import boto3
@@ -54,7 +55,7 @@ class S3Writer:
         now = datetime.now(timezone.utc)
 
         ingestion_date = now.strftime("%Y-%m-%d")
-        timestamp = now.strftime("%Y%m%dT%H%M%SZ")
+        timestamp = now.strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid4().hex
 
         key = (
             f"{self.bronze_prefix}/{dataset}/"

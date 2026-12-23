@@ -32,7 +32,7 @@ Geographic scope is configuration-driven rather than embedded in transformation 
 
 ## Bronze
 
-The ingestion layer retrieves monthly electricity data from the Ember Energy API. Before downloading a dataset, the pipeline checks the latest available source month and compares it with a persistent ingestion state stored in S3. Only new source periods are requested.
+The ingestion layer retrieves monthly electricity data from the Ember Energy API. Every run requests an overlapping 12-month window anchored to the last received source month, including when the global maximum month is unchanged. The first run with legacy state and subsequent runs at least 90 days after the previous full fetch request history from the configured project start. This catches late country/series observations and older revisions. The intervals are configurable under `ingestion` in `config/series_config.yaml`.
 
 Bronze stores the complete API response as JSON and remains append-only, preserving source-faithful ingestion history and traceability. A [historical initial Bronze sample profile](../data_dictionary/bronze_data_profile.csv) is retained for provenance. Its 20-country core and 12-country capacity observations predate the current configuration and are **not** live project coverage statistics.
 
@@ -40,7 +40,7 @@ Historical scope expansions use a separate targeted backfill entry point. Backfi
 
 ## Silver
 
-New Bronze increments are cleaned and typed with pandas and merged with the current Silver snapshot using dataset-specific business keys. A `control/silver/<dataset>.json` manifest records the Bronze object keys, ETags and sizes together with the published Silver snapshot ETag. When the manifest is valid, only new Bronze objects are read; unchanged inputs cause the Silver task to skip writing. Missing/stale manifests or changed/removed Bronze objects trigger a full rebuild. The complete merged state is validated before the stable Silver Parquet object is replaced, and the manifest is updated only after the successful write.
+New Bronze increments are cleaned and typed with pandas and merged with the current Silver snapshot using dataset-specific business keys. A `control/silver/<dataset>.json` manifest records the Bronze object keys, ETags and sizes together with the published Silver snapshot ETag. When the manifest is valid, only new Bronze objects are read; unchanged inputs cause the Silver task to skip writing. Missing/stale manifests or changed/removed Bronze objects trigger a full rebuild. The complete merged state is validated before the stable Silver Parquet object is replaced, and the manifest is updated only after successful write, read-back verification and publication of a coverage report. Received Bronze observations are checked against the merged Silver keys and measures; the persisted snapshot is checked against the validated in-memory snapshot. Athena additionally reconciles the five Silver datasets with their Gold facts by natural keys and all measures.
 
 The transformation preserves valid source semantics: missing observations are not imputed, statistical outliers are not automatically removed, and negative net-import values are retained. Additional Silver rules are documented in [`silver_data_quality_guidelines.md`](../decisions/silver_data_quality_guidelines.md).
 

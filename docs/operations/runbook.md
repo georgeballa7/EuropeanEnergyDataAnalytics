@@ -110,6 +110,48 @@ Before a manual run, check the intended Ember dataset/country scope (**41 market
 
 After a run, verify that all six Airflow tasks succeeded, especially `validate_persisted_gold` and `publish_analytics_gold`. Check expected new Bronze objects, updated Silver/Gold snapshots, Glue table metadata and Athena validation results. The fifth task, `validate_persisted_gold`, queries the existing `european-energy-analytics` workgroup and fails on empty Core Gold tables, null required fields, duplicate keys, invalid foreign keys, Athena errors or timeouts. The sixth task, `publish_analytics_gold`, prepares or skips reporting marts based on their fingerprints. Compare counts, country coverage and source periods with the project's [data-quality rules](../data_quality.md). A successful Airflow run alone does not prove analytical correctness.
 
+### Late observations, revisions and coverage
+
+The regular ingestion no longer skips a dataset when its global maximum month
+is unchanged. `ingestion.lookback_months` defaults to **12**, inclusive of the
+last received month. The window is anchored to the saved source date rather
+than today, so a stopped scheduler cannot leave a gap between requests.
+`ingestion.full_refresh_interval_days` defaults to **90** elapsed UTC days:
+on the next run after that interval the entire configured history is requested.
+This is not a separate timer; Airflow must be running.
+
+The first run with legacy state (no `last_full_refresh_at`) performs a full
+historical fetch. Expect more API traffic, Bronze storage and Silver processing
+on that run and on later historical refreshes. Existing state files require no
+manual editing. The full-refresh timestamp and nondecreasing source watermark
+are saved only after a nonempty, scope-validated response is written to Bronze.
+Empty responses fail the task; they do not count as successful reconciliations.
+A failed dataset retries its pending range. Earlier completed datasets may be
+fetched again; business-key merging keeps the Silver result idempotent.
+
+Silver verifies received observations (country, month, series where applicable,
+and all numeric measures) before writing and verifies the persisted Parquet by
+reading it back. Coverage failure prevents checkpoint advancement and the DAG
+cannot proceed to Gold. A failure after the Silver write may leave the new
+Silver object in place; the stale manifest forces a Bronze rebuild on retry.
+Coverage reports are published at `control/coverage/<dataset>.json`, tied to the
+Silver ETag and processed Bronze keys. Inspect the report timestamp and ETag
+before interpreting it. Reports describe observed internal gaps, latest periods
+per country/series, monthly country counts and countries with no observations.
+They do not invent expectations before a series begins. A calendar gap is not
+proof of an ingestion error: absence in the current inventory requires a source
+check. The enforceable check is preservation of observations actually received.
+
+The Athena validation task compares Silver and Gold natural keys and all fact
+measures in both directions. Equal total row counts alone are insufficient.
+Missing observations or stale revisions fail the validation task before analytics
+publication. Inspect `coverage_differences` in the task output.
+
+Rows absent from a later source response are **not automatically deleted** from
+Silver. Source withdrawals require separate verification and a reviewed correction;
+a historical refresh repairs additions/revisions but does not assert source-deletion
+synchronization. Never fill unavailable observations with zero to pass coverage.
+
 ### Silver checkpoints and Core Gold publication
 
 Silver now lists all Bronze object metadata but reads and cleans **only new** JSON objects when the `control/silver/<dataset>.json` manifest matches the live Silver snapshot ETag. The manifest is written **after** the validated Parquet snapshot is stored. A missing, stale or invalid manifest, a replaced Bronze object or a removed Bronze object triggers a complete deterministic rebuild from Bronze. New historical backfill objects are recognized even though they do not update the ingestion state. If Silver writing or manifest writing fails, retry the Silver task; never manually advance the manifest. Do not modify Bronze or Silver objects while processing.

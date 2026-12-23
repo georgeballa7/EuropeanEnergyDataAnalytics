@@ -40,9 +40,9 @@ def mock_client(values, state="SUCCEEDED"):
         "ResultSet": {"Rows": [
             {"Data": [{"VarCharValue": x} for x in (
                 "total_records", "null_required_fields",
-                "invalid_foreign_keys", "duplicate_key_groups"
+                "invalid_foreign_keys", "duplicate_key_groups", "coverage_differences"
             )]},
-            {"Data": [{"VarCharValue": str(x)} for x in values]},
+            {"Data": [{"VarCharValue": str(x)} for x in (values + [0] if len(values) == 4 else values)]},
         ]}
     }
     return client
@@ -59,6 +59,7 @@ def test_successful_validation():
     [10, 1, 0, 0],
     [10, 0, 1, 0],
     [10, 0, 0, 1],
+    [10, 0, 0, 0, 1],
 ])
 def test_quality_failure_raises(values):
     with pytest.raises(ValueError, match="Gold validation failed"):

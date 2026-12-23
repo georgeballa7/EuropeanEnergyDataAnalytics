@@ -22,12 +22,14 @@ fehlgeschlagener Silver-Lauf aktualisiert das Manifest nicht.
 
 import io
 import json
+from datetime import datetime, timezone
 
 import boto3
 import pandas as pd
 
 from config.settings import get_aws_settings, load_config
 from src.quality.data_quality import validate_dataset
+from src.quality.coverage import BUSINESS_KEYS, assert_observations_preserved, describe_coverage
 from src.transformation.clean_energy_data import clean_energy_data
 from src.transformation.silver_writer import build_silver_s3_key, write_silver_to_s3
 from src.transformation.silver_checkpoint import choose_bronze_keys, save_silver_manifest
@@ -35,13 +37,6 @@ from src.utils.s3_listing import latest_object_key
 
 BUCKET_NAME, REGION_NAME = get_aws_settings()
 DATASETS = ["generation", "demand", "emissions", "carbon_intensity", "capacity"]
-BUSINESS_KEYS = {
-    "generation": ["entity_code", "date", "series"],
-    "demand": ["entity_code", "date"],
-    "emissions": ["entity_code", "date", "series"],
-    "carbon_intensity": ["entity_code", "date"],
-    "capacity": ["entity_code", "date", "series"],
-}
 
 
 def get_s3_client():
@@ -185,6 +180,10 @@ def process_dataset(s3_client, dataset_name: str) -> None:
         new_silver_df=new_silver_df,
         dataset_name=dataset_name,
     )
+    # Compare against raw received observations, not just the cleaner output.
+    received_count = assert_observations_preserved(
+        pd.concat(bronze_dataframes, ignore_index=True), silver_df, dataset_name
+    )
     quality_result = validate_dataset(
         silver_df,
         dataset_name,
@@ -206,6 +205,27 @@ def process_dataset(s3_client, dataset_name: str) -> None:
     snapshot_etag = s3_client.head_object(
         Bucket=BUCKET_NAME, Key=snapshot_key
     )["ETag"]
+    persisted = s3_client.get_object(Bucket=BUCKET_NAME, Key=snapshot_key)
+    if persisted["ETag"] != snapshot_etag:
+        raise ValueError("Silver changed during coverage verification")
+    persisted_df = pd.read_parquet(io.BytesIO(persisted["Body"].read()), engine="pyarrow")
+    assert_observations_preserved(silver_df, persisted_df, dataset_name)
+    if len(silver_df) != len(persisted_df):
+        raise ValueError("Persisted Silver row count differs from validated snapshot")
+    report = describe_coverage(persisted_df, dataset_name, get_expected_countries(dataset_name))
+    report.update({
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "snapshot_key": snapshot_key, "snapshot_etag": snapshot_etag,
+        "received_observations_verified": received_count,
+        "processed_bronze_keys": pending_keys,
+        "source_observations_preserved": True,
+    })
+    s3_client.put_object(
+        Bucket=BUCKET_NAME, Key=f"control/coverage/{dataset_name}.json",
+        Body=json.dumps(report, sort_keys=True).encode("utf-8"), ContentType="application/json",
+    )
+    unresolved = sum(len(item["internal_unobserved_months"]) for item in report["series"])
+    print(f"Coverage {dataset_name}: received={received_count}, internal unobserved series-months={unresolved}")
     save_silver_manifest(
         s3_client, BUCKET_NAME, dataset_name, bronze_objects,
         snapshot_key, snapshot_etag

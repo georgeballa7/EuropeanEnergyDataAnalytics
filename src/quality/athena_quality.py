@@ -22,6 +22,35 @@ FOREIGN_KEYS = {
 }
 
 
+def build_coverage_query(table):
+    """Compare Silver and Gold by natural keys AND all persisted measures."""
+    if table not in FACT_GRAINS:
+        raise ValueError(f"Unknown fact table: {table}")
+    dataset = table.removeprefix("fact_")
+    silver_columns = ["date", "entity_code"]
+    gold_columns = ["f.date", "f.entity_code"]
+    join = ""
+    if "series_key" in FACT_GRAINS[table] or "capacity_series_key" in FACT_GRAINS[table]:
+        key = "capacity_series_key" if dataset == "capacity" else "series_key"
+        dimension, _ = FOREIGN_KEYS[key]
+        silver_columns.append("series")
+        gold_columns.append("d.series_name")
+        join = f"LEFT JOIN {DATABASE_NAME}.{dimension} d ON f.{key} = d.{key}"
+    silver_columns += FACT_MEASURES[table]
+    gold_columns += [f"f.{m}" for m in FACT_MEASURES[table]]
+    return f"""
+WITH source_rows AS (
+    SELECT {', '.join(silver_columns)} FROM {DATABASE_NAME}.{dataset}
+), gold_rows AS (
+    SELECT {', '.join(gold_columns)} FROM {DATABASE_NAME}.{table} f {join}
+)
+SELECT
+    (SELECT COUNT(*) FROM (SELECT * FROM source_rows EXCEPT SELECT * FROM gold_rows))
+  + (SELECT COUNT(*) FROM (SELECT * FROM gold_rows EXCEPT SELECT * FROM source_rows))
+    AS coverage_differences
+"""
+
+
 def build_validation_query(table):
     """Return a single-row query checking persisted keys, measures and FK links."""
     if table not in GOLD_TABLE_SCHEMAS:
@@ -51,6 +80,9 @@ def build_validation_query(table):
         f"COUNT_IF({fk_expr}) AS invalid_foreign_keys"
         if fk_checks else "CAST(0 AS BIGINT) AS invalid_foreign_keys"
     )
+    coverage = (
+        f"({build_coverage_query(table)})" if table in FACT_GRAINS else "CAST(0 AS BIGINT)"
+    )
     return f"""
 SELECT
     COUNT(*) AS total_records,
@@ -59,7 +91,8 @@ SELECT
     (SELECT COUNT(*) FROM (
         SELECT {grain} FROM {DATABASE_NAME}.{table}
         GROUP BY {grain} HAVING COUNT(*) > 1
-    )) AS duplicate_key_groups
+    )) AS duplicate_key_groups,
+    {coverage} AS coverage_differences
 FROM {DATABASE_NAME}.{table} f
 {' '.join(joins)}
 """
@@ -89,11 +122,11 @@ def execute_validation(client, table):
             raise TimeoutError(f"Athena validation timed out for {table}: {query_id}")
 
     rows = client.get_query_results(QueryExecutionId=query_id)["ResultSet"]["Rows"]
-    if len(rows) < 2 or len(rows[1]["Data"]) != 4:
+    if len(rows) < 2 or len(rows[1]["Data"]) != 5:
         raise ValueError(f"Unexpected Athena validation result for {table}")
     values = [int(cell["VarCharValue"]) for cell in rows[1]["Data"]]
     result = dict(zip(
-        ("total_records", "null_required_fields", "invalid_foreign_keys", "duplicate_key_groups"),
+        ("total_records", "null_required_fields", "invalid_foreign_keys", "duplicate_key_groups", "coverage_differences"),
         values,
     ))
     if result["total_records"] == 0 or any(values[1:]):

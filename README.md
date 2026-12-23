@@ -31,10 +31,10 @@ Python · pandas · Apache Airflow · Docker · Terraform · GitHub Actions · A
 
 ## Highlights
 
-- Incremental monthly API ingestion with persistent S3 state
+- Monthly API ingestion with a 12-month overlap and a historical refresh every 90 days of elapsed time (on the next run)
 - Targeted historical backfills for controlled scope expansion without modifying incremental state
 - Bronze / Silver / Gold medallion architecture
-- Automated Silver and Gold data-quality checks before persistence, followed by Athena post-load validation of all nine Gold tables
+- Source-observation preservation checks before and after Silver persistence, coverage reports by country/series/month, and Athena Silver-to-Gold key/value reconciliation alongside validation of all nine Gold tables
 - Dimensional Gold model with conformed dimensions
 - Coverage of 41 Ember-supported European markets across the core monthly datasets
 - Dataset-specific source coverage for installed capacity
@@ -111,7 +111,7 @@ For complete setup requirements, troubleshooting, safe recovery procedures and t
 
 The project configures **41 European markets** for electricity generation, demand, power-sector emissions and carbon intensity. Installed capacity has its own **13-market** Ember-supported ingestion scope. These are configured request scopes, not guarantees that each market has observations in every period. The source request starts at **2010-01**; actual availability varies by dataset and country.
 
-The regular pipeline remains incremental. Historical scope expansions are handled through an explicit backfill workflow that writes source responses to Bronze without changing the persistent incremental ingestion state. Silver and Gold snapshots are then rebuilt and validated from the expanded source history.
+Each regular run re-fetches the last 12 observed months, even when Ember reports no new maximum month. On the first run after migration and every 90 elapsed days thereafter, it requests the full configured history. The watermark records Bronze receipt, not complete country coverage. Historical scope expansions are handled through an explicit backfill workflow that writes source responses to Bronze without changing the persistent incremental ingestion state. Silver and Gold snapshots are then rebuilt and validated from the expanded source history.
 
 ## Analytics & Reporting
 

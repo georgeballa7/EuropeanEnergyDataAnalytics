@@ -50,3 +50,29 @@ A successful DQ result therefore means that the data satisfies the project's def
 ## Historical Bronze profile
 
 The checked-in [`bronze_data_profile.csv`](data_dictionary/bronze_data_profile.csv) is an initial exploratory sample (20 core countries and 12 capacity countries), not a live data-quality baseline. Its `profile_scope` field explicitly marks historical observations. Validate current country coverage and periods from the configured scope and actual persisted Silver/Gold data, rather than assuming the old CSV counts remain current.
+
+
+## Observation preservation and monthly coverage
+
+A successful global source watermark does not imply completeness for every
+country or energy series. Every ingestion run re-fetches recent history; periodic
+full historical fetches revisit older periods (see the operations runbook).
+
+Silver checks all received in-scope natural keys and numeric measures against
+the merged snapshot. It then reads the written Parquet and verifies the entire
+validated snapshot before saving the coverage report and checkpoint. Missing
+keys, duplicate target keys or different values fail closed. Latest received
+values win for overlapping business keys; rerunning a batch is idempotent.
+
+`control/coverage/<dataset>.json` lists internal unobserved months and trailing
+lags by country and series, plus country counts per month. These are descriptive
+signals, not invented source-availability guarantees. Source-observed records
+lost downstream are errors; countries or series absent from the source need
+investigation rather than zero imputation. Full historical fetches periodically
+refresh source evidence outside the regular overlap window.
+
+Athena compares each Silver dataset to its corresponding Gold fact by natural
+key and all measures, resolving series surrogate keys through their dimensions.
+The symmetric difference must be empty. This catches equal-count substitutions,
+missing months and stale revisions in addition to the existing null, duplicate
+and foreign-key checks.

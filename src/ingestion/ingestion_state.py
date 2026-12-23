@@ -38,13 +38,13 @@ class IngestionState:
         """Erzeuge den S3-Key der Control-State-Datei eines Datensatzes."""
         return f"control/ember/{dataset}.json"
 
-    def get_last_source_date(self, dataset: str) -> str | None:
+    def get_state(self, dataset: str) -> dict:
         """
-        Lese das zuletzt erfolgreich geladene Quelldatum aus S3.
+        Lese Bronze-Watermark und Zeitpunkt des letzten historischen Abrufs.
 
-        Existiert für den Datensatz noch keine State-Datei, wird ``None``
-        zurückgegeben. Dies signalisiert der Ingestion einen Initial Load.
-        Andere AWS-Fehler werden bewusst weitergereicht.
+        Alte State-Dateien ohne last_full_refresh_at bleiben lesbar und lösen
+        einen vollständigen Abruf aus. Fehlende Dateien liefern ein leeres
+        Dictionary; Berechtigungsfehler werden weitergereicht.
         """
         try:
             response = self.s3.get_object(
@@ -56,23 +56,35 @@ class IngestionState:
                 response["Body"].read().decode("utf-8")
             )
 
-            return state.get("last_source_date")
+            if not isinstance(state, dict):
+                raise ValueError(f"Invalid ingestion state: {dataset}")
+            return state
 
         except ClientError as exc:
             if exc.response["Error"]["Code"] == "NoSuchKey":
-                return None
+                return {}
             raise
+
+    def get_last_source_date(self, dataset: str) -> str | None:
+        return self.get_state(dataset).get("last_source_date")
 
     def update(
         self,
         dataset: str,
         last_source_date: str,
+        last_full_refresh_at: str | None = None,
     ) -> None:
-        """Speichere das zuletzt erfolgreich geladene Quelldatum in S3."""
+        """Speichere den Bronze-Empfangsstand nach erfolgreichem Upload.
+
+        last_full_refresh_at bestätigt nur den historischen Quellabruf nach
+        Bronze. Silver/Gold besitzen eigene nachgelagerte Prüfungen.
+        """
         body = json.dumps(
             {
                 "dataset": dataset,
                 "last_source_date": last_source_date,
+                **({"last_full_refresh_at": last_full_refresh_at}
+                   if last_full_refresh_at else {}),
             }
         ).encode("utf-8")
 
