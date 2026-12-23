@@ -55,25 +55,25 @@ _TIME_FIELDS = (
 )
 
 
-def _column_table(rows, fields):
-    schema = pa.schema(fields)
+def _column_table(rows, schema):
     return pa.Table.from_arrays(list(zip(*rows)), schema=schema)
 
 
-def _area_dimension():
-    return _column_table(_AREAS, [
-        ("area_key", pa.int16()), ("area_code", pa.string()), ("area_name", pa.string()),
-        ("area_type", pa.string()), ("price_area_key", pa.int16()), ("price_area_valid_from", pa.date32()),
-    ])
-
-
-def _technology_dimension():
-    return _column_table(_TECHNOLOGIES, [
+_AREA_SCHEMA = pa.schema([
+    pa.field("area_key", pa.int16(), nullable=False),
+    pa.field("area_code", pa.string(), nullable=False),
+    pa.field("area_name", pa.string(), nullable=False),
+    pa.field("area_type", pa.string(), nullable=False),
+    ("price_area_key", pa.int16()), ("price_area_valid_from", pa.date32()),
+])
+_TECHNOLOGY_SCHEMA = pa.schema([
+    pa.field(name, kind, nullable=False) for name, kind in [
         ("technology_key", pa.int16()), ("technology_code", pa.string()),
         ("technology_name", pa.string()), ("is_renewable", pa.bool_()),
         ("is_variable_renewable", pa.bool_()), ("has_day_ahead_forecast", pa.bool_()),
         ("is_aggregate", pa.bool_()),
-    ])
+    ]
+])
 
 
 def _expected_intervals(delivery_date):
@@ -92,22 +92,50 @@ def _expected_intervals(delivery_date):
     return expected
 
 
-def _interval_dimension(expected, delivery_date):
+def _interval_schema():
     silver_schema = smard_silver_schema("day_ahead_price")
-    season = ("winter", "spring", "summer", "autumn")[(delivery_date.month % 12) // 3]
-    weekday = delivery_date.isoweekday()
-    schema = pa.schema([silver_schema.field(name) for name in _TIME_FIELDS] + [
+    return pa.schema([silver_schema.field(name) for name in _TIME_FIELDS] + [
         pa.field("duration_minutes", pa.int16(), nullable=False),
         pa.field("iso_weekday", pa.int8(), nullable=False),
         pa.field("is_weekend", pa.bool_(), nullable=False),
         pa.field("season", pa.string(), nullable=False),
         pa.field("is_dst", pa.bool_(), nullable=False),
     ])
+
+
+def _interval_dimension(expected, delivery_date):
+    season = ("winter", "spring", "summer", "autumn")[(delivery_date.month % 12) // 3]
+    weekday = delivery_date.isoweekday()
     return pa.Table.from_pylist([
         dict(row, duration_minutes=15, iso_weekday=weekday, is_weekend=weekday >= 6,
              season=season, is_dst=bool(row["interval_start_utc"].astimezone(_BERLIN).dst()))
         for row in expected.values()
-    ], schema=schema)
+    ], schema=_interval_schema())
+
+
+def _fact_value_columns(dataset):
+    columns = ["source_sha256", "retrieved_at_utc", *_FACT_MEASURES[dataset]]
+    if dataset.endswith("_forecast"):
+        columns.extend(["forecast_type", "forecast_issued_at_utc"])
+    return columns
+
+
+def _fact_schema(dataset):
+    silver_schema = smard_silver_schema(dataset)
+    fields = [silver_schema.field("interval_key"), pa.field("area_key", pa.int16(), nullable=False)]
+    if dataset.startswith("generation_"):
+        fields.append(pa.field("technology_key", pa.int16(), nullable=False))
+    return pa.schema(fields + [silver_schema.field(name) for name in _fact_value_columns(dataset)])
+
+
+def smard_gold_schemas() -> dict[str, pa.Schema]:
+    """Return the Parquet schemas used by the Gold builder and Glue catalog."""
+    return {
+        "smard_dim_market_interval": _interval_schema(),
+        "smard_dim_market_area": _AREA_SCHEMA,
+        "smard_dim_market_technology": _TECHNOLOGY_SCHEMA,
+        **{f"smard_fact_{dataset}": _fact_schema(dataset) for dataset in EXPORTS},
+    }
 
 
 def _build_fact(dataset, table, expected):
@@ -128,9 +156,7 @@ def _build_fact(dataset, table, expected):
         allowed = {None}
     area_code = EXPORTS[dataset].area
     area_key = next(row[0] for row in _AREAS if row[1] == area_code)
-    columns = ["source_sha256", "retrieved_at_utc", *_FACT_MEASURES[dataset]]
-    if dataset.endswith("_forecast"):
-        columns.extend(["forecast_type", "forecast_issued_at_utc"])
+    columns = _fact_value_columns(dataset)
 
     keys = set()
     rows = []
@@ -159,10 +185,7 @@ def _build_fact(dataset, table, expected):
 
     if len(keys) != len(expected) * len(allowed):
         raise SmardDataError(f"{dataset}: incomplete intervals or series")
-    fields = [silver_schema.field("interval_key"), pa.field("area_key", pa.int16(), nullable=False)]
-    if tech_column:
-        fields.append(pa.field("technology_key", pa.int16(), nullable=False))
-    return pa.Table.from_pylist(rows, schema=pa.schema(fields + [silver_schema.field(name) for name in columns]))
+    return pa.Table.from_pylist(rows, schema=_fact_schema(dataset))
 
 
 def build_smard_gold_model(delivery_date: date, silver: dict[str, pa.Table]) -> dict[str, pa.Table]:
@@ -174,8 +197,8 @@ def build_smard_gold_model(delivery_date: date, silver: dict[str, pa.Table]) -> 
     expected = _expected_intervals(delivery_date)
     gold = {
         "smard_dim_market_interval": _interval_dimension(expected, delivery_date),
-        "smard_dim_market_area": _area_dimension(),
-        "smard_dim_market_technology": _technology_dimension(),
+        "smard_dim_market_area": _column_table(_AREAS, _AREA_SCHEMA),
+        "smard_dim_market_technology": _column_table(_TECHNOLOGIES, _TECHNOLOGY_SCHEMA),
     }
     gold.update({
         f"smard_fact_{dataset}": _build_fact(dataset, silver[dataset], expected)

@@ -8,7 +8,7 @@ SMARD ergänzt die monatlichen Ember-Daten um einen täglichen Abruf von Viertel
 |---|---|---|
 | Abruf | `src/ingestion/ember_client.py` und `run_ingestion.py` für monatliches JSON | Eigener Client und CSV-Prüfung in `src/ingestion/smard_client.py`. Dieses Modul enthält die fünf Exporte, ihre Spalten, Einheiten und Modul-IDs. |
 | Speicherung | `s3_writer.py` für Ember-Bronze und `silver_writer.py` für Parquet | `smard_bronze.py` legt Original-CSV je Export, Liefertag und Prüfsumme ab. `smard_silver.py` liest die ausgewählten Bronze-Versionen und erzeugt fünf typisierte Parquet-Dateien unter `silver/smard/`. |
-| Datenmodell und Qualität | Gold-Snapshots, Glue-Katalog und Athena-Prüfungen | `build_smard_gold_model.py` erzeugt und prüft das SMARD-Sternschema. `run_smard_gold.py` schreibt versionierte Parquet-Dateien. Die Registrierung in Glue und die Abnahme in Athena folgen separat. |
+| Datenmodell und Qualität | Gold-Snapshots, Glue-Katalog und Athena-Prüfungen | `build_smard_gold_model.py` erzeugt das Sternschema, `run_smard_gold.py` schreibt versionierte Parquet-Dateien und `smard_catalog.py` veröffentlicht den geprüften Stand. |
 | Auswertung | `src/analytics/publish_marts.py`, `mart_config.py` und SQL | Fünf SMARD-Auswertungen für Erzeugung und Verbrauch, Preise, Marktwert, Prognosefehler und Residuallast ergänzen. |
 | Betrieb | Ember-DAG, Slack-Benachrichtigungen und Terraform für S3, Glue, Athena und Monitoring | Separater täglicher SMARD-DAG. Bestehende Benachrichtigung wiederverwenden. Benötigte Rechte und Kosten vor einem Test in AWS anhand der tatsächlichen Laufzeitrolle prüfen. |
 
@@ -40,6 +40,14 @@ Erzeugung und Erzeugungsprognose enthalten je Intervall sechs Zeilen. Verbrauch,
 Für den Preisbezug verweist der Eintrag für Deutschland in der Gebietsdimension mit `price_area_key` ab dem 1. Oktober 2018 auf die Gebotszone DE-LU. Verbrauch bleibt einmal pro Intervall und Gebiet erhalten. Die Technologiedimension kennzeichnet Einzel- und Sammelreihen. Fakten behalten die unveränderten Dezimalwerte und die Herkunft aus Silver. Das Modell prüft vor der Ablage je Export das Schema, die erwarteten UTC-Viertelstunden, das Gebiet, die zulässigen Technologien und eindeutige Schlüssel.
 
 `transform_smard_gold` erhält pro Liefertag die fünf ausgewählten Silver-Adressen. Es validiert alle Tage vor dem ersten Schreiben und gibt nach Abschluss die acht Gold-Adressen zurück. Alle acht Tabellen liegen unter `gold_snapshots/<tabelle>/<snapshot-id>/<tabelle>.parquet`. Dieselben ausgewählten Silver-Versionen und dieselbe Gold-Schemaversion ergeben dieselbe Snapshot-ID. Quellkorrekturen erzeugen einen separaten Snapshot. Die Rückgabe der Adressen ersetzt keine Veröffentlichung im Katalog.
+
+### Glue und Athena
+
+`publish_smard_gold` übernimmt diese acht Adressen und die ausgewählten Liefertage. Jede Glue-Tabelle zeigt auf genau einen Snapshot-Ordner. Die Spaltentypen stammen aus dem Parquet-Schema. Die SMARD-Tabellen haben eigene Namen und werden separat von Ember gepflegt.
+
+Athena prüft die erwarteten Zeilenzahlen, Pflichtfelder, eindeutige Schlüssel und Dimensionsbezüge. Die UTC-Grenzen des Berliner Liefertags bestimmen die erwarteten 92, 96 oder 100 Viertelstunden. Pro Intervall werden sechs Reihen je Erzeugungstabelle und eine Zeile je Verbrauchs- und Preistabelle erwartet. Die Prüfung kontrolliert den Preisbezug DE → DE-LU und vergleicht veröffentlichte Residuallast und Netzlast inklusive Pumpstrom mit den Kontrollrechnungen. Der Grenzwert von 0,02 MWh je Intervall entspricht der größten Rundungsdifferenz im Piloten.
+
+Scheitert die Glue-Aktualisierung oder die Athena-Prüfung, versucht der Aufruf, die vorherigen Glue-Definitionen wiederherzustellen. Die S3-Snapshots bleiben verfügbar. Glue ändert die Tabellen einzeln. Der aufrufende Workflow muss parallele Veröffentlichungen verhindern. Die Abnahme mit den tatsächlichen AWS-Berechtigungen folgt beim Test in AWS.
 
 ### Weitere Umsetzung
 

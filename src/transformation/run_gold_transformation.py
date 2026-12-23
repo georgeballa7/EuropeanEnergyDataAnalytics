@@ -13,7 +13,6 @@ Pipeline
 
 from __future__ import annotations
 
-import copy
 import io
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,8 +23,9 @@ import pandas as pd
 
 from config.settings import get_aws_settings
 from src.catalog.glue_catalog import (
-    DATABASE_NAME, GOLD_TABLE_SCHEMAS, build_table_input, get_glue_client,
+    GOLD_TABLE_SCHEMAS, build_table_input, get_glue_client,
 )
+from src.catalog.glue_publication import publish_glue_tables
 from src.quality.gold_quality import validate_gold_model
 from src.transformation.build_gold_model import build_gold_model
 from src.transformation.silver_writer import dataframe_to_parquet_bytes
@@ -93,42 +93,6 @@ def write_gold_table(
     return f"s3://{BUCKET_NAME}/{key}"
 
 
-def _existing_gold_table(glue_client, table_name: str) -> dict | None:
-    try:
-        return glue_client.get_table(
-            DatabaseName=DATABASE_NAME, Name=table_name
-        )["Table"]
-    except glue_client.exceptions.EntityNotFoundException:
-        return None
-
-
-def _restore_table_input(previous: dict) -> dict:
-    """Nur zulässige Glue TableInput-Felder eines Backups wiederherstellen."""
-    allowed = {
-        "Name", "Description", "Owner", "LastAccessTime", "LastAnalyzedTime",
-        "Retention", "StorageDescriptor", "PartitionKeys", "ViewOriginalText",
-        "ViewExpandedText", "TableType", "Parameters", "TargetTable",
-        "ViewDefinition",
-    }
-    return {key: copy.deepcopy(value) for key, value in previous.items()
-            if key in allowed}
-
-
-def _restore_gold_table(glue_client, table_name: str, previous: dict | None) -> None:
-    current = _existing_gold_table(glue_client, table_name)
-    if previous is None:
-        if current is not None:
-            glue_client.delete_table(DatabaseName=DATABASE_NAME, Name=table_name)
-    elif current is None:
-        glue_client.create_table(
-            DatabaseName=DATABASE_NAME, TableInput=_restore_table_input(previous)
-        )
-    else:
-        glue_client.update_table(
-            DatabaseName=DATABASE_NAME, TableInput=_restore_table_input(previous)
-        )
-
-
 def write_gold_model(
     s3_client,
     gold_datasets: dict[str, pd.DataFrame],
@@ -148,44 +112,20 @@ def write_gold_model(
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         + "-" + uuid4().hex[:8]
     )
-    previous = {
-        table_name: _existing_gold_table(glue_client, table_name)
-        for table_name in GOLD_TABLE_SCHEMAS
-    }
-
     # Stage OUTSIDE the legacy gold/<table>/ locations: Glue may still scan\n    # those old prefixes until every table has been repointed.\n    # Stage every table before publishing the first Glue definition.
     staged = {}
     for table_name, df in gold_datasets.items():
         staged[table_name] = write_gold_table(
             s3_client, table_name, df, snapshot_id
         )
-    touched = []
-    try:
-        for table_name in GOLD_TABLE_SCHEMAS:
-            input_definition = build_table_input(
-                table_name, GOLD_TABLE_SCHEMAS[table_name],
-                f"s3://{BUCKET_NAME}/gold_snapshots/{table_name}/{snapshot_id}/",
-            )
-            input_definition["Parameters"]["core_gold_snapshot_id"] = snapshot_id
-            touched.append(table_name)  # include failing operation in rollback
-            args = {"DatabaseName": DATABASE_NAME, "TableInput": input_definition}
-            if previous[table_name] is None:
-                glue_client.create_table(**args)
-            else:
-                glue_client.update_table(**args)
-    except Exception as exc:
-        rollback_errors = []
-        for table_name in reversed(touched):
-            try:
-                _restore_gold_table(glue_client, table_name, previous[table_name])
-            except Exception as rollback_exc:
-                rollback_errors.append(f"{table_name}: {rollback_exc}")
-        if rollback_errors:
-            raise RuntimeError(
-                f"Core Gold publication failed ({exc}); rollback incomplete: "
-                + "; ".join(rollback_errors)
-            ) from exc
-        raise
+    definitions = []
+    for table_name, columns in GOLD_TABLE_SCHEMAS.items():
+        definition = build_table_input(
+            table_name, columns, f"s3://{BUCKET_NAME}/gold_snapshots/{table_name}/{snapshot_id}/",
+        )
+        definition["Parameters"]["core_gold_snapshot_id"] = snapshot_id
+        definitions.append(definition)
+    publish_glue_tables(glue_client, definitions, label="Core Gold")
     # Do not delete old or orphaned snapshots; cleanup requires a review.
     return [staged[table_name] for table_name in GOLD_TABLE_SCHEMAS]
 
