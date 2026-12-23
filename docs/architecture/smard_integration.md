@@ -7,12 +7,14 @@ SMARD ergänzt die monatlichen Ember-Daten um einen täglichen Abruf von Viertel
 | Bereich | Vorhandener Baustein | Umsetzung für SMARD |
 |---|---|---|
 | Abruf | `src/ingestion/ember_client.py` und `run_ingestion.py` für monatliches JSON | Eigener Client und CSV-Prüfung in `src/ingestion/smard_client.py`. Dieses Modul enthält die fünf Exporte, ihre Spalten, Einheiten und Modul-IDs. |
-| Speicherung | `s3_writer.py` für Ember-Bronze und `silver_writer.py` für Parquet | Original-CSV unter `bronze/smard/` je Export, Liefertag und Prüfsumme ablegen. Identische Bytes wiederverwenden. Abrufzeit und Quellkennung speichern. Silver getrennt unter `silver/smard/` schreiben. |
+| Speicherung | `s3_writer.py` für Ember-Bronze und `silver_writer.py` für Parquet | `smard_bronze.py` legt die Original-CSV je Export, Liefertag und Prüfsumme ab. Identische Bytes behalten dieselbe Objektadresse. Die Metadaten enthalten die Abrufzeit der abgelegten Kopie und die Quellkennung. Silver folgt getrennt unter `silver/smard/`. |
 | Datenmodell und Qualität | Gold-Snapshots, Glue-Katalog und Athena-Prüfungen | SMARD-eigene Definitionen für Lieferintervall, Gebiet, Technologie und fünf Faktentabellen. Schlüssel, Zeitabdeckung, Einheiten und fachliche Summen prüfen. |
 | Auswertung | `src/analytics/publish_marts.py`, `mart_config.py` und SQL | Fünf SMARD-Auswertungen für Erzeugung und Verbrauch, Preise, Marktwert, Prognosefehler und Residuallast ergänzen. |
 | Betrieb | Ember-DAG, Slack-Benachrichtigungen und Terraform für S3, Glue, Athena und Monitoring | Separater täglicher SMARD-DAG. Bestehende Benachrichtigung wiederverwenden. Benötigte Rechte und Kosten vor einem Test in AWS anhand der tatsächlichen Laufzeitrolle prüfen. |
 
 ## Reihenfolge und Abnahme
+
+Die Bronze-Ablage verwendet `bronze/smard/<export>/delivery_date=<YYYY-MM-DD>/<sha256>.csv`. `ingest_smard_day` prüft die fünf Exporte eines Berliner Liefertags vor dem ersten Schreiben. Scheitert ein S3-Schreibvorgang, können bereits gespeicherte Dateien beim erneuten Lauf wiederverwendet werden. Die Funktion gibt erst nach erfolgreicher Ablage aller fünf Exporte deren Adressen zurück. S3 akzeptiert die Erstellung nur, wenn der jeweilige Objektschlüssel frei ist.
 
 1. **CSV-Abruf und Datenvertrag.** Alle fünf Exporte mit Berlin-Liefertagen und exklusivem Enddatum abrufen. Beginn und Ende in UTC, lokale Originalangaben und UTC-Versatz erhalten. Die Reihenfolge gegen das erwartete UTC-Raster prüfen. Beim Herbstwechsel wiederholen sich die lokalen Angaben. Werte als Dezimalzahlen übernehmen. Lücken, falsche Einheiten oder unerwartete Intervalle führen zu einem Fehler.
 2. **Versionen und Tabellen.** Korrekturen am Quellinhalt als neue Version ablegen. Silver und Gold für denselben Datenstand reproduzierbar erzeugen. Das Lieferintervall und die gültige Zuordnung DE zu DE-LU verbinden Erzeugung und Preis. Netzlast bleibt je Intervall einmal erhalten. Einzel- und Sammelprognosen bleiben getrennt. Das Feld für den Veröffentlichungszeitpunkt bleibt leer, solange die Quelle ihn nicht liefert.
