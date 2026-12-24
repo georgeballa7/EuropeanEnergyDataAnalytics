@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 from botocore.exceptions import ClientError
 
-from src.ingestion.smard_client import EXPORTS, SmardDataError
+from src.ingestion.smard_client import EXPORTS, SmardDataError, SmardMissingDataError
 from src.transformation import run_smard_pipeline as pipeline
 
 
@@ -48,7 +48,7 @@ def dependencies(monkeypatch):
     def ingest(day, source, writer):
         reads.append(day)
         if day in fail:
-            raise SmardDataError("missing price")
+            raise SmardMissingDataError("missing price")
         return {"rev": revision["value"]}
 
     def silver(day, bronze, bucket, client):
@@ -125,25 +125,52 @@ def test_recovers_all_days_after_long_outage_and_skips_stale_runs(dependencies):
     assert pipeline.prepare_smard_run(_clock(date(2025, 10, 19)), "stale", BUCKET, s3) is None
 
 
-def test_source_gap_stages_all_other_days_and_resumes_without_partial_publication(dependencies):
+def test_source_gap_allows_publication_and_is_backfilled_outside_lookback(dependencies):
     s3, _, fail, reads, _ = dependencies
     missing = date(2025, 10, 4)
     fail.add(missing)
     cutoff = _clock(date(2025, 10, 15))
-    with pytest.raises(SmardDataError, match="2025-10-04"):
-        pipeline.prepare_smard_run(cutoff, "initial", BUCKET, s3)
+    key = pipeline.prepare_smard_run(cutoff, "initial", BUCKET, s3)
     assert len(reads) == 14
     assert PUBLISHED not in s3.files
-    assert not any(key.endswith("plan.json") for key in s3.files)
+    pipeline.publish_smard_run(key, BUCKET, s3, None, None)
+    partial = s3.read(PUBLISHED)
+    assert partial["through"] == "2025-10-14"
+    assert len(partial["silver"]) == 13
+    assert partial["missing_delivery_dates"] == ["2025-10-04"]
+    assert missing not in pipeline.transform_smard_gold.call_args.args[0]
 
     reads.clear()
     fail.clear()
-    key = pipeline.prepare_smard_run(cutoff, "initial", BUCKET, s3)
-    assert reads == [missing]
-    assert len(s3.read(key)["silver"]) == 14
-    reads.clear()
-    pipeline.prepare_smard_run(cutoff, "new-run", BUCKET, s3)
-    assert reads == [date(2025, 10, 8) + timedelta(days=index) for index in range(7)]
+    key = pipeline.prepare_smard_run(cutoff, "backfill", BUCKET, s3)
+    assert reads == [missing, *[date(2025, 10, 8) + timedelta(days=index) for index in range(7)]]
+    pipeline.publish_smard_run(key, BUCKET, s3, None, None)
+    complete = s3.read(PUBLISHED)
+    assert len(complete["silver"]) == 14
+    assert complete["missing_delivery_dates"] == []
+
+
+def test_incomplete_refresh_preserves_previously_published_day(dependencies):
+    s3, revision, fail, _, _ = dependencies
+    key = pipeline.prepare_smard_run(_clock(date(2025, 10, 3)), "initial", BUCKET, s3)
+    pipeline.publish_smard_run(key, BUCKET, s3, None, None)
+    initial = s3.read(PUBLISHED)
+    fail.update({START, date(2025, 10, 3)})
+    revision["value"] = "b"
+    key = pipeline.prepare_smard_run(_clock(date(2025, 10, 4)), "refresh", BUCKET, s3)
+    pipeline.publish_smard_run(key, BUCKET, s3, None, None)
+    refreshed = s3.read(PUBLISHED)
+    assert refreshed["silver"]["2025-10-01"] == initial["silver"]["2025-10-01"]
+    assert refreshed["missing_delivery_dates"] == ["2025-10-03"]
+    assert pipeline.prepare_smard_run(_clock(date(2025, 10, 3)), "stale", BUCKET, s3) is None
+
+
+def test_invalid_schema_still_fails_without_publication(dependencies, monkeypatch):
+    s3, _, _, _, _ = dependencies
+    monkeypatch.setattr(pipeline, "ingest_smard_day", Mock(side_effect=SmardDataError("unexpected CSV header")))
+    with pytest.raises(SmardDataError, match="unexpected CSV header"):
+        pipeline.prepare_smard_run(_clock(date(2025, 10, 2)), "initial", BUCKET, s3)
+    assert not s3.files
 
 
 def test_mart_failure_keeps_watermark_and_allows_publish_retry(dependencies):
