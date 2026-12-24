@@ -98,9 +98,8 @@ FROM {DATABASE_NAME}.{table} f
 """
 
 
-def execute_validation(client, table):
-    """Run Athena query and fail closed on timeout, errors or invalid results."""
-    query = build_validation_query(table)
+def run_athena_validation_query(client, query, label):
+    """Run a validation query in the project workgroup and return its rows."""
     execution = client.start_query_execution(
         QueryString=query,
         QueryExecutionContext={"Database": DATABASE_NAME},
@@ -113,15 +112,20 @@ def execute_validation(client, table):
         if state == "SUCCEEDED":
             break
         if state in ("FAILED", "CANCELLED"):
-            raise RuntimeError(f"Athena validation failed for {table}: {status.get('StateChangeReason', state)}")
+            raise RuntimeError(f"Athena validation failed for {label}: {status.get('StateChangeReason', state)}")
         time.sleep(POLL_SECONDS)
     else:
         try:
             client.stop_query_execution(QueryExecutionId=query_id)
         finally:
-            raise TimeoutError(f"Athena validation timed out for {table}: {query_id}")
+            raise TimeoutError(f"Athena validation timed out for {label}: {query_id}")
 
-    rows = client.get_query_results(QueryExecutionId=query_id)["ResultSet"]["Rows"]
+    return client.get_query_results(QueryExecutionId=query_id)["ResultSet"]["Rows"]
+
+
+def execute_validation(client, table):
+    """Run Athena query and fail closed on invalid results."""
+    rows = run_athena_validation_query(client, build_validation_query(table), table)
     if len(rows) < 2 or len(rows[1]["Data"]) != 5:
         raise ValueError(f"Unexpected Athena validation result for {table}")
     values = [int(cell["VarCharValue"]) for cell in rows[1]["Data"]]

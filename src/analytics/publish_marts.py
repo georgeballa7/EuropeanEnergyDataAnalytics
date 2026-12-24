@@ -53,14 +53,23 @@ def glue_compatible_type(athena_type: str) -> str:
         return "string"
     if normalized == "integer":
         return "int"
+    if normalized.startswith("timestamp(") and normalized.endswith(")"):
+        return "timestamp"
     return normalized
+
+
+def _column_type(column: dict) -> str:
+    kind = glue_compatible_type(column["Type"])
+    if kind == "decimal":
+        return f"decimal({column['Precision']},{column['Scale']})"
+    return kind
 
 
 def get_columns(client, select_sql: str) -> list[dict]:
     query_id = execute(client, f"SELECT * FROM ({select_sql}) AS report LIMIT 0")
     metadata = client.get_query_results(QueryExecutionId=query_id, MaxResults=1)["ResultSet"]["ResultSetMetadata"]
     columns = [
-        {"Name": col["Name"], "Type": glue_compatible_type(col["Type"])}
+        {"Name": col["Name"], "Type": _column_type(col)}
         for col in metadata["ColumnInfo"]
     ]
     if not columns:

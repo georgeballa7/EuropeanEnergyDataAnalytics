@@ -1,4 +1,6 @@
 boto3
+pandas
 python-dotenv
 PyYAML
 requests
+pyarrow
