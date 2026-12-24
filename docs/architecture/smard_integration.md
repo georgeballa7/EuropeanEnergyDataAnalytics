@@ -1,6 +1,6 @@
 # SMARD-Erweiterung
 
-SMARD ergänzt die monatlichen Ember-Daten um einen täglichen Abruf von Viertelstunden für Deutschland. Der Pilot vom 5.–11. Januar 2026 umfasst sechs Reihen zur realisierten erneuerbaren Erzeugung, sechs zur Erzeugungsprognose, vier zum realisierten Verbrauch, zwei zur Verbrauchsprognose und einen Day-Ahead-Preis für die Gebotszone DE-LU.
+SMARD ergänzt die monatlichen Ember-Daten um Viertelstundenwerte ab dem ersten Liefertag mit viertelstündlichen Day-Ahead-Preisen, dem **1. Oktober 2025**. Der Erstimport reicht bis zum letzten abgeschlossenen Berliner Liefertag. Pro Viertelstunde umfasst der Datenvertrag sechs Reihen zur realisierten erneuerbaren Erzeugung, sechs zur Erzeugungsprognose, vier zum realisierten Verbrauch, zwei zur Verbrauchsprognose und den Day-Ahead-Preis für die Gebotszone DE-LU.
 
 ## Einbindung in das bestehende Projekt
 
@@ -45,7 +45,7 @@ Für den Preisbezug verweist der Eintrag für Deutschland in der Gebietsdimensio
 
 `publish_smard_gold` übernimmt diese acht Adressen und die ausgewählten Liefertage. Jede Glue-Tabelle zeigt auf genau einen Snapshot-Ordner. Die Spaltentypen stammen aus dem Parquet-Schema. Die SMARD-Tabellen haben eigene Namen und werden separat von Ember gepflegt.
 
-Athena prüft die erwarteten Zeilenzahlen, Pflichtfelder, eindeutige Schlüssel und Dimensionsbezüge. Die UTC-Grenzen des Berliner Liefertags bestimmen die erwarteten 92, 96 oder 100 Viertelstunden. Pro Intervall werden sechs Reihen je Erzeugungstabelle und eine Zeile je Verbrauchs- und Preistabelle erwartet. Die Prüfung kontrolliert den Preisbezug DE → DE-LU und vergleicht veröffentlichte Residuallast und Netzlast inklusive Pumpstrom mit den Kontrollrechnungen. Der Grenzwert von 0,02 MWh je Intervall entspricht der größten Rundungsdifferenz im Piloten.
+Athena prüft die erwarteten Zeilenzahlen, Pflichtfelder, eindeutige Schlüssel und Dimensionsbezüge. Die UTC-Grenzen des Berliner Liefertags bestimmen die erwarteten 92, 96 oder 100 Viertelstunden. Pro Intervall werden sechs Reihen je Erzeugungstabelle und eine Zeile je Verbrauchs- und Preistabelle erwartet. Die Prüfung kontrolliert den Preisbezug DE → DE-LU und vergleicht veröffentlichte Residuallast und Netzlast inklusive Pumpstrom mit den Kontrollrechnungen. Die Rundungstoleranz von 0,02 MWh gilt je Intervall. Bei der Prüfung der vollständigen verfügbaren Tage bis zum 23. Dezember 2026 lagen beide Kontrollrechnungen innerhalb dieser Toleranz.
 
 Scheitert die Glue-Aktualisierung oder die Athena-Prüfung, versucht der Aufruf, die vorherigen Glue-Definitionen wiederherzustellen. Die S3-Snapshots bleiben verfügbar. Glue ändert die Tabellen einzeln. Der aufrufende Workflow muss parallele Veröffentlichungen verhindern. Die Abnahme mit den tatsächlichen AWS-Berechtigungen folgt beim Test in AWS.
 
@@ -73,17 +73,10 @@ Der DAG `smard_market_pipeline` ist für 16:00 Uhr in `Europe/Berlin` geplant. E
 
 Für den Betrieb das Airflow-Image mit den aktualisierten Abhängigkeiten bauen und den DAG im bestehenden Airflow-Setup verwenden. Bei einer gemeldeten Quelllücke den genannten Liefertag in SMARD prüfen. Sobald die Daten verfügbar sind, kann die fehlgeschlagene Aufgabe erneut ausgeführt werden. S3 enthält die bereits aufbereiteten Tage. Die AWS-Abnahme umfasst den vollständigen Zeitraum ab dem vereinbarten Startdatum.
 
-### Weitere Umsetzung
+### Abnahme des vollständigen Erstimports
 
-1. **CSV-Abruf und Datenvertrag.** Alle fünf Exporte mit Berlin-Liefertagen und exklusivem Enddatum abrufen. Beginn und Ende in UTC, lokale Originalangaben und UTC-Versatz erhalten. Die Reihenfolge gegen das erwartete UTC-Raster prüfen. Beim Herbstwechsel wiederholen sich die lokalen Angaben. Werte als Dezimalzahlen übernehmen. Lücken, falsche Einheiten oder unerwartete Intervalle führen zu einem Fehler.
-2. **Versionen und Tabellen.** Korrekturen am Quellinhalt als neue Version ablegen. Silver und Gold für denselben Datenstand reproduzierbar erzeugen. Das Lieferintervall und die gültige Zuordnung DE zu DE-LU verbinden Erzeugung und Preis. Netzlast bleibt je Intervall einmal erhalten. Einzel- und Sammelprognosen bleiben getrennt. Das Feld für den Veröffentlichungszeitpunkt bleibt leer, solange die Quelle ihn nicht liefert.
-3. **Auswertungen und täglicher Lauf.** Alle fünf Auswertungen aus einem geprüften Stand erstellen. Den zuletzt veröffentlichten Stand bei Fehlern weiter verfügbar halten. Erst nach erfolgreicher Veröffentlichung den Ladestand aktualisieren. Wiederholung, Korrektur und fehlende Intervalle testen.
-4. **AWS-Abnahme und Übergabe.** Repository-Tests und Terraform-Validierung durchführen. In einer vereinbarten AWS-Testumgebung die Zugriffe auf S3, Glue und Athena sowie die Benachrichtigung prüfen. Die Pilotwoche, die Zeitumstellungstage und einen Wiederholungslauf nachvollziehen. Betriebsanleitung für Nachladen, Fehlerbehebung und Rückkehr zum letzten gültigen Stand ergänzen.
+1. **Abdeckung nachweisen.** Alle fünf Exporte je Liefertag vom 1. Oktober 2025 bis zum letzten abgeschlossenen Berliner Liefertag prüfen. Die erwartete Intervallzahl ergibt sich aus den UTC-Grenzen jedes Tags und berücksichtigt die Zeitumstellung. Ein fehlender Liefertag blockiert die Freigabe des Gesamtbestands.
+2. **Gold und Analytics prüfen.** Für insgesamt `N` Viertelstunden müssen die fünf Gold-Faktentabellen zusammen `15 × N` Zeilen und die fünf Analytics-Marts zusammen `14 × N` Zeilen enthalten. Die Prüfung je Tabelle und Liefertag kontrolliert zusätzlich Schlüssel, Pflichtwerte, Preiszuordnung und Lastbilanzen.
+3. **Wiederanlauf prüfen.** Ein Wiederholungslauf übernimmt Quellkorrekturen im Sieben-Tage-Rückblick und behält die frühere Historie. Nach einem Ausfall werden auch fehlende Liefertage außerhalb des Rückblicks nachgeladen.
 
-| Kontrollwert | Erwartung |
-|---|---:|
-| 5.–11. Januar 2026 | 672 Intervalle, 19 Reihen, 12.768 Werte |
-| Modellzeilen für die Woche | 10.080 in den fünf Faktentabellen |
-| Marktwert am 5. Januar, 12:30–12:45 Uhr MEZ | 880.913,47 € |
-| Marktwert der Woche zum DE-LU-Preis | 502.794.059,08 € aus ungerundeten Einzelbeträgen |
-| Zeitumstellung am 29. März und 25. Oktober 2026 | 92 beziehungsweise 100 Viertelstunden je Reihe |
+Die lokale Prüfung der Originalexporte vom **1. Oktober 2025 bis 23. Dezember 2026** ergab 448 vollständige von 449 Liefertagen. Die zehn Gold-SQL-Prüfungen und alle fünf Mart-Prüfungen bestanden auf den lokal erzeugten Parquet-Dateien dieser 448 Tage mit **43.012 Intervallen**, **645.180 Faktenzeilen** und **602.168 Mart-Zeilen**. Im geprüften Stand fehlten am 19. Dezember 2026 alle 96 DE-LU-Preise. Dieser Befund beschreibt die lokale Datenprüfung. Die Freigabe des vollständigen Bestands setzt weiterhin alle Liefertage voraus.

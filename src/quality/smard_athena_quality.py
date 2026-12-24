@@ -120,7 +120,7 @@ SELECT COUNT_IF(e.delivery_date IS NULL OR o.delivery_date IS NULL OR e.records 
 FROM expected e FULL OUTER JOIN observed o ON e.delivery_date = o.delivery_date
 """, {"invalid_days": 0, "invalid_fact_intervals": 0})
 
-    # 0.02 MWh is the maximum rounding deviation observed in the pilot.
+    # Apply the same 0.02 MWh rounding tolerance to every delivery interval.
     queries["load_balances"] = (f"""
 WITH variable_generation AS (
     SELECT g.interval_key, g.area_key, SUM(g.generation_mwh) AS generation_mwh
