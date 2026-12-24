@@ -10,7 +10,7 @@ SMARD ergänzt die monatlichen Ember-Daten um einen täglichen Abruf von Viertel
 | Speicherung | `s3_writer.py` für Ember-Bronze und `silver_writer.py` für Parquet | `smard_bronze.py` legt Original-CSV je Export, Liefertag und Prüfsumme ab. `smard_silver.py` liest die ausgewählten Bronze-Versionen und erzeugt fünf typisierte Parquet-Dateien unter `silver/smard/`. |
 | Datenmodell und Qualität | Gold-Snapshots, Glue-Katalog und Athena-Prüfungen | `build_smard_gold_model.py` erzeugt das Sternschema, `run_smard_gold.py` schreibt versionierte Parquet-Dateien und `smard_catalog.py` veröffentlicht den geprüften Stand. |
 | Auswertung | Athena UNLOAD und Glue-Snapshots für die Ember-Berichte | `publish_smard_marts.py` materialisiert fünf eigene SMARD-Auswertungen aus einem geprüften Gold-Snapshot. |
-| Betrieb | Ember-DAG, Slack-Benachrichtigungen und Terraform für S3, Glue, Athena und Monitoring | Separater täglicher SMARD-DAG. Bestehende Benachrichtigung wiederverwenden. Benötigte Rechte und Kosten vor einem Test in AWS anhand der tatsächlichen Laufzeitrolle prüfen. |
+| Betrieb | Ember-DAG, Slack-Benachrichtigungen und Terraform für S3, Glue, Athena und Monitoring | `smard_market_pipeline` führt täglich Abruf, Transformation, Prüfung und Veröffentlichung aus und verwendet die bestehende Slack-Benachrichtigung. |
 
 ## Reihenfolge und Abnahme
 
@@ -62,6 +62,16 @@ Scheitert die Glue-Aktualisierung oder die Athena-Prüfung, versucht der Aufruf,
 Der Deckungsanteil eines Zeitraums ist die Summe der Erzeugung geteilt durch die Summe der Netzlast. Capture Price ist die Summe der Marktwerte geteilt durch die Summe der erzeugten MWh. Die Capture Rate teilt diesen Wert durch den Durchschnittspreis derselben Viertelstunden aus dem Preis-Mart. WAPE nutzt die Summe der absoluten Fehler und die Summe der absoluten Ist-Werte, damit auch negative Residuallast einbezogen werden kann. Quotienten mit Nenner null bleiben leer. Bei einem Marktmittel von null oder darunter eignet sich der Preisabstand in €/MWh. Prognosefehler sind für Wind an Land, Wind auf See, Photovoltaik, Netzlast und Residuallast verfügbar. Die abrufbare Prognoseversion enthält keinen nachweisbaren Veröffentlichungszeitpunkt.
 
 Für eine Rampe muss das vorherige Intervall in UTC genau 15 Minuten früher beginnen. Nach einer Datenlücke und am Beginn des Snapshots bleibt die Rampe leer. Der Aufruf `publish_smard_marts` prüft die Gold-Adressen in Glue, schreibt die fünf Auswertungen per Athena UNLOAD als Parquet und validiert die gespeicherten Zeilen auf Pflichtwerte, eindeutige Schlüssel und erwartete Mengen pro Tag. Erst danach wird der Analytics-Katalog umgestellt. Identische Eingaben und SQL-Abfragen verwenden ihre vorhandenen Ausgaben. Bei einem Katalogfehler wird die vorherige Definition wiederhergestellt, soweit Glue dies zulässt. Gold- und Analytics-Veröffentlichungen müssen nacheinander laufen.
+
+### Täglicher Airflow-Lauf und Erstimport
+
+Der DAG `smard_market_pipeline` ist für 16:00 Uhr in `Europe/Berlin` geplant. Er verarbeitet abgeschlossene Berliner Liefertage. Beim Erstimport beginnt der Zeitraum am **1. Oktober 2025**. Danach lädt der DAG die **letzten sieben abgeschlossenen Liefertage** erneut. Fehlende Tage nach einem Ausfall werden auch dann nachgeladen, wenn sie außerhalb dieser sieben Tage liegen. Gold und Analytics enthalten weiterhin die vollständige Historie.
+
+`prepare_history` speichert geprüfte Silver-Versionen je Liefertag in S3. Ein Retry setzt den Lauf anhand dieser Adressen fort. Ein neuer Lauf kann bereits vorbereitete Tage außerhalb des Rückblicks bei einem unterbrochenen Erstimport wiederverwenden. Wenn ein Pflichtexport fehlt oder unvollständig ist, werden die übrigen Tage weiterhin vorbereitet. Der Lauf meldet die Quelllücke und gibt den Bestand erst frei, wenn der gesamte Zeitraum vorliegt.
+
+`validate_and_publish` erzeugt den Gold-Snapshot, schaltet Glue um, führt die Athena-Prüfungen aus und veröffentlicht die fünf Marts. Erst danach speichert der DAG die ausgewählten Silver-Versionen und die veröffentlichten Adressen unter `control/smard/published.json`. Airflow erlaubt gleichzeitig einen SMARD-Lauf. Nach einem Fehler versucht Airflow die Aufgabe bis zu dreimal erneut, jeweils nach 15 Minuten. Der bestehende Slack-Callback meldet den endgültigen Fehler, sofern ein Webhook konfiguriert ist.
+
+Für den Betrieb das Airflow-Image mit den aktualisierten Abhängigkeiten bauen und den DAG im bestehenden Airflow-Setup verwenden. Bei einer gemeldeten Quelllücke den genannten Liefertag in SMARD prüfen. Sobald die Daten verfügbar sind, kann die fehlgeschlagene Aufgabe erneut ausgeführt werden. S3 enthält die bereits aufbereiteten Tage. Die AWS-Abnahme umfasst den vollständigen Zeitraum ab dem vereinbarten Startdatum.
 
 ### Weitere Umsetzung
 

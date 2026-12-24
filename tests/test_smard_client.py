@@ -4,7 +4,8 @@ import json
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
+from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 from src.ingestion.smard_client import SmardClient, SmardDataError, parse_smard_csv
@@ -28,6 +29,17 @@ def _price_export(day, interval_count):
 
 
 class TestSmardClient(unittest.TestCase):
+    @patch("src.ingestion.smard_client.sleep")
+    @patch("src.ingestion.smard_client.urlopen")
+    def test_fetch_retries_a_transient_service_error(self, urlopen, sleep):
+        error = HTTPError("https://www.smard.de", 503, "Service Unavailable", {}, None)
+        urlopen.side_effect = [error, DEFAULT]
+        urlopen.return_value.__enter__.return_value.read.return_value = b"original CSV"
+        result = SmardClient().fetch_csv("day_ahead_price", date(2025, 10, 1), date(2025, 10, 2))
+        self.assertEqual(result, b"original CSV")
+        self.assertEqual(urlopen.call_count, 2)
+        sleep.assert_called_once_with(1)
+
     @patch("src.ingestion.smard_client.urlopen")
     def test_fetch_uses_berlin_delivery_day_bounds(self, urlopen):
         urlopen.return_value.__enter__.return_value.read.return_value = b"original CSV"
@@ -68,6 +80,7 @@ class TestSmardClient(unittest.TestCase):
             "does not match interval": complete.replace(b"00:15;05.01.2026 00:30", b"00:00;05.01.2026 00:15", 1),
             "missing or invalid": complete.replace(b"-1.234,56", b"-", 1),
             "unexpected CSV header": complete.replace(b"/MWh", b"/kWh", 1),
+            "SMARD has no data": complete.splitlines()[0] + "\nKeine Daten für gegebene Anfrage\n".encode(),
         }
         for error, data in samples.items():
             with self.subTest(error=error), self.assertRaisesRegex(SmardDataError, error):

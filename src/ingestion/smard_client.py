@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from time import sleep
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
@@ -108,8 +110,17 @@ class SmardClient:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urlopen(request, timeout=self.timeout) as response:
-            return response.read()
+        for attempt in range(4):
+            try:
+                with urlopen(request, timeout=self.timeout) as response:
+                    return response.read()
+            except HTTPError as exc:
+                if attempt == 3 or exc.code not in {429, 500, 502, 503, 504}:
+                    raise
+            except (URLError, TimeoutError):
+                if attempt == 3:
+                    raise
+            sleep(2 ** attempt)
 
 
 def parse_smard_csv(
@@ -137,6 +148,8 @@ def parse_smard_csv(
 
         intervals = []
         for line, row in enumerate(reader, start=2):
+            if row == ["Keine Daten für gegebene Anfrage"]:
+                raise SmardDataError(f"{dataset}: SMARD has no data for {start} through {end} (exclusive)")
             if cursor >= end_utc or len(row) != len(header):
                 raise SmardDataError(f"{dataset}: unexpected CSV row {line}")
             local = cursor.astimezone(_BERLIN)
