@@ -8,7 +8,7 @@ from unittest.mock import DEFAULT, patch
 from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
-from src.ingestion.smard_client import SmardClient, SmardDataError, parse_smard_csv
+from src.ingestion.smard_client import SmardClient, SmardDataError, SmardMissingDataError, parse_smard_csv
 
 
 _HEADER = ["Datum von", "Datum bis", "Deutschland/Luxemburg [€/MWh] Originalauflösungen"]
@@ -76,15 +76,21 @@ class TestSmardClient(unittest.TestCase):
         end = date(2026, 1, 6)
         complete = _price_export(day, 96)
         samples = {
-            "incomplete period": _price_export(day, 95),
-            "does not match interval": complete.replace(b"00:15;05.01.2026 00:30", b"00:00;05.01.2026 00:15", 1),
-            "missing or invalid": complete.replace(b"-1.234,56", b"-", 1),
-            "unexpected CSV header": complete.replace(b"/MWh", b"/kWh", 1),
-            "SMARD has no data": complete.splitlines()[0] + "\nKeine Daten für gegebene Anfrage\n".encode(),
+            "incomplete period": (SmardMissingDataError, _price_export(day, 95)),
+            "does not match interval": (
+                SmardDataError, complete.replace(b"00:15;05.01.2026 00:30", b"00:00;05.01.2026 00:15", 1),
+            ),
+            "missing Deutschland/Luxemburg": (SmardMissingDataError, complete.replace(b"-1.234,56", b"-", 1)),
+            "unexpected CSV header": (SmardDataError, complete.replace(b"/MWh", b"/kWh", 1)),
+            "SMARD has no data": (
+                SmardMissingDataError, complete.splitlines()[0] + "\nKeine Daten für gegebene Anfrage\n".encode(),
+            ),
         }
-        for error, data in samples.items():
-            with self.subTest(error=error), self.assertRaisesRegex(SmardDataError, error):
-                parse_smard_csv("day_ahead_price", data, day, end)
+        for error, (error_type, data) in samples.items():
+            with self.subTest(error=error):
+                with self.assertRaisesRegex(error_type, error) as raised:
+                    parse_smard_csv("day_ahead_price", data, day, end)
+                self.assertIs(type(raised.exception), error_type)
 
 
 if __name__ == "__main__":

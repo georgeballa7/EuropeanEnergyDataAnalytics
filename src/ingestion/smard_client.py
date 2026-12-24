@@ -65,6 +65,10 @@ class SmardDataError(ValueError):
     """A downloaded export does not satisfy the agreed source schema."""
 
 
+class SmardMissingDataError(SmardDataError):
+    """SMARD explicitly has missing data for the requested interval."""
+
+
 @dataclass(frozen=True)
 class SmardInterval:
     start_utc: datetime
@@ -149,7 +153,7 @@ def parse_smard_csv(
         intervals = []
         for line, row in enumerate(reader, start=2):
             if row == ["Keine Daten für gegebene Anfrage"]:
-                raise SmardDataError(f"{dataset}: SMARD has no data for {start} through {end} (exclusive)")
+                raise SmardMissingDataError(f"{dataset}: SMARD has no data for {start} through {end} (exclusive)")
             if cursor >= end_utc or len(row) != len(header):
                 raise SmardDataError(f"{dataset}: unexpected CSV row {line}")
             local = cursor.astimezone(_BERLIN)
@@ -162,6 +166,8 @@ def parse_smard_csv(
                 )
             values = {}
             for name, value in zip(header[2:], row[2:]):
+                if value in {"", "-"}:
+                    raise SmardMissingDataError(f"{dataset}: missing {columns[name]} at row {line}")
                 if not _NUMBER.fullmatch(value):
                     raise SmardDataError(
                         f"{dataset}: missing or invalid {columns[name]} at row {line}: {value!r}"
@@ -182,7 +188,7 @@ def parse_smard_csv(
         raise SmardDataError(f"{dataset}: could not read UTF-8 CSV") from exc
 
     if cursor != end_utc:
-        raise SmardDataError(
+        raise SmardMissingDataError(
             f"{dataset}: incomplete period, first missing interval {cursor.isoformat()}"
         )
     return intervals
